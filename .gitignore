@@ -209,3 +209,18 @@ __marimo__/
 # Data directory (keep the directory but ignore its contents)
 data/*
 !data/.gitkeep
+
+# Logs directory (keep the directory but ignore its contents)
+logs/*
+!logs/.gitkeep
+
+# vscode settings
+.vscode/
+
+# Figure directory (keep the directory but ignore its contents)
+figs/*
+!figs/.gitkeep
+
+# Model directory (keep the directory but ignore its contents)
+models/*
+!models/.gitkeep
