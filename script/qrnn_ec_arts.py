@@ -1,15 +1,13 @@
 # %%
 import xarray as xr
-from xhistogram.xarray import histogram
-
-import os
 import matplotlib.pyplot as plt
-from matplotlib.colors import LogNorm
 import numpy as np
 import torch
 import quantnn as q
+from scipy.integrate import cumulative_trapezoid
 
-torch.set_num_threads(10)  # limit CPU usage
+
+torch.set_num_threads(8)  # limit CPU usage
 
 
 def initialise_model(
@@ -35,12 +33,36 @@ def initialise_model(
     return model
 
 
+
 def add_cloud_top_variables(ds_arts):
-    # define cloud top height as the height of the first layer with non-zero ice water content
-    cond_cloud = ds_arts["ice_water_content"] > 1e-4
+    # define the cloud mask based on ice water content (IWC) threshold
+    # mask_cloud = ds_arts["ice_water_content"] > 1e-4
+
+    def run_2d_cum_integral(dependent_arr, independent_arr):
+        """
+        Applies SciPy's cumulative integration along the LAST axis.
+        We pass initial=0 so that the output shape matches the input shape.
+        """
+        return cumulative_trapezoid(dependent_arr, x=independent_arr, axis=-1, initial=0)
+
+    # define the cloud mask based on the integrated IWC (IWC integrated from the top of the atmosphere to each layer) threshold
+    ds_arts['ice_water_content_integrated'] = xr.apply_ufunc(
+        run_2d_cum_integral,
+        ds_arts['ice_water_content'],                   
+        ds_arts['height'],                   
+        input_core_dims=[["vertical"], ["vertical"]], # The dim you want to integrate along
+        output_core_dims=[["vertical"]],             # Keeps the integrated dimension
+        vectorize=True,                             
+        dask="parallelized",                        # Optional: Use if working with Dask chunks
+        output_dtypes=[float],
+        dask_gufunc_kwargs=dict(allow_rechunk=True),
+        ).pipe(lambda x: -x)
+    mask_cloud = ds_arts['ice_water_content_integrated'] > 1e-3
+    
+    # define cloud top height as the height of the first layer where the cloud mask is True, and cloud top temperature as the temperature of that layer.
     idx = (
-        cond_cloud.argmax(dim="vertical")
-        .where(cond_cloud.any(dim="vertical"), other=ds_arts.sizes["vertical"] - 1)
+        mask_cloud.argmax(dim="vertical")
+        .where(mask_cloud.any(dim="vertical"), other=ds_arts.sizes["vertical"] - 1)
         .compute()
     )
     ds_arts["cloud_top_height"] = ds_arts["height"].isel(vertical=idx)
@@ -130,8 +152,8 @@ if __name__ == "__main__":
         filelist_train = f.read().splitlines()
     with open('/home/anqil/combined_retrieval_qrnn/data/filelist_val.txt', 'r') as f:
         filelist_val = f.read().splitlines()
-    with open('/home/anqil/combined_retrieval_qrnn/data/filelist_test.txt', 'r') as f:
-        filelist_test = f.read().splitlines()
+    # with open('/home/anqil/combined_retrieval_qrnn/data/filelist_test.txt', 'r') as f:
+    #     filelist_test = f.read().splitlines()
 
     # %%
     # Load ARTS simulation data
@@ -141,7 +163,7 @@ if __name__ == "__main__":
 
     arts_sim_path = '/scratch/li/combined_retrieval_qrnn/arts_simulation/'
     ds_list = []
-    for filelist in [filelist_train, filelist_val, filelist_test]:
+    for filelist in [filelist_train, filelist_val]:
         print(f"Number of files: {len(filelist)}")
         ds_list.append(
             xr.open_mfdataset(
@@ -149,18 +171,16 @@ if __name__ == "__main__":
                 combine="nested",
                 concat_dim="along_track",
                 preprocess=preprocess,
+                join='outer',
             ).sortby("time")
         )
-    ds_arts_train, ds_arts_val, ds_arts_test = ds_list
+    ds_arts_train, ds_arts_val = ds_list
 
-    # %%
-    # add cloud top height and temperature variables to each dataset
+    # %% add cloud top height and temperature variables to each dataset
     for ds_arts in ds_list:
         ds_arts = add_cloud_top_variables(ds_arts)
 
-
-    # %%
-    # scale ice_water_path
+    # %% scale ice_water_path
     for ds_arts in ds_list:
         ds_arts["ice_water_path_transformed"] = xr.DataArray(
             ds_arts["ice_water_path"].pipe(log_linear_transformation),
@@ -169,15 +189,12 @@ if __name__ == "__main__":
         )
 
 
-    # %%
-    # compile training set
+    # %% compile training set
     x_training, y_training, _ = compile_xy(ds_arts_train)
     x_val, y_val, _ = compile_xy(ds_arts_val)
-    x_test, y_test, o_test = compile_xy(ds_arts_test)
 
-
-    # %%
-    for n_inputs in [9, 8, 1]:
+    # %% train QRNN models with different input variable combinations
+    for n_inputs in [8, 9]:
         # %%
         # n_inputs = 9 # number of input variables (8 AWS channels + 1 cloud top temperature)
         quantiles = np.linspace(0.05, 0.95, 10)
@@ -209,11 +226,12 @@ if __name__ == "__main__":
             n_epochs=n_epochs,
             scheduler=scheduler,
             optimizer=optimizer,
-            batch_size=1000,
+            # batch_size=1000,
         )
 
         # %% save the trained model
-        torch.save(model.state_dict(), f"/home/anqil/combined_retrieval_qrnn/models/qrnn_{n_inputs}_inputs.pkl")
+        set = 1
+        torch.save(model.state_dict(), f"/home/anqil/combined_retrieval_qrnn/models/set_{set}/qrnn_{n_inputs}_inputs.pkl")
 
         # %% plot the training history
         fig, ax = plt.subplots()
@@ -225,352 +243,14 @@ if __name__ == "__main__":
         ax.text(
             0.1,
             0.9,
-            f"N_train = {len(x_training)}\nN_val = {len(x_val)}\nN_test = {len(x_test)}\nn_features = {training_data[0].shape[1]}",
+            f"N_train = {len(x_training)}\nN_val = {len(x_val)}\nn_features = {training_data[0].shape[1]}",
             ha="left",
             va="top",
             transform=ax.transAxes,
         )
         fig.savefig(
-            f"/home/anqil/combined_retrieval_qrnn/figs/training_history_{n_inputs}.png"
+            f"/home/anqil/combined_retrieval_qrnn/figs/set_{set}/training_history_{n_inputs}.png"
         )
         plt.close(fig)
 
-        # %% evaluate the model on the testing data
-        predictions = xr.DataArray(
-            qrnn.predict(x_test[:, feature_idx].reshape(-1, n_inputs)),
-            dims=["n", "quantile", "output"],
-            coords={"quantile": quantiles, "output": ["IWP_t", "CT_t"]},
-        )
-        trues = xr.DataArray(
-            y_test,
-            dims=["n", "output"],
-            coords={"output": ["IWP_t", "CT_t"]},
-        )
-        y = xr.Dataset({"y_pred": predictions, "y_true": trues})
-
-        # revert the log-linear transformation on the predicted IWP
-        # set definition of error as the width of the 68% confidence interval (84th percentile - 16th percentile)
-        predicted_iwp_quantile = xr.DataArray(
-            y["y_pred"]
-            .sel(output="IWP_t")
-            .pipe(log_linear_transformation, inverse=True)
-            .copy(),
-            dims=["n", "quantile"],
-            coords={"quantile": quantiles},
-            name="predicted_iwp",
-            attrs={"units": "kg/m^2", "long_name": "predicted ice water path"},
-        )
-        predicted_iwp_mean = xr.DataArray(
-            qrnn.posterior_mean(
-                y_pred=torch.from_numpy(
-                    y["y_pred"]
-                    .sel(output="IWP_t")
-                    .pipe(log_linear_transformation, inverse=True)
-                    .copy()
-                )
-            ),
-            dims=["n"],
-            name="predicted_iwp_mean",
-            attrs={"units": "kg/m^2", "long_name": "predicted mean ice water path"},
-        )
-        error_iwp = (
-            predicted_iwp_quantile.sel(quantile=0.84, method="nearest")
-            - predicted_iwp_quantile.sel(quantile=0.16, method="nearest")
-        ).rename("error_iwp")
-        true_iwp = xr.DataArray(
-            log_linear_transformation(
-                y["y_true"].sel(output="IWP_t").data.copy(), inverse=True
-            ).copy(),
-            dims=["n"],
-            name="true_iwp",
-            attrs={"units": "kg/m^2", "long_name": "true ice water path"},
-        )
-
-        # predicted_cloud_top
-        predicted_cloud_top_quantile = xr.DataArray(
-            y["y_pred"].sel(output="CT_t").data.copy() * 1e2,
-            dims=["n", "quantile"],
-            coords={"quantile": quantiles},
-            name="predicted_cloud_top",
-            attrs={"units": "K", "long_name": "predicted cloud top temperature"},
-        )
-        predicted_cloud_top_mean = xr.DataArray(
-            qrnn.posterior_mean(
-                y_pred=torch.from_numpy(y["y_pred"].sel(output="CT_t").data.copy() * 1e2)
-            ),
-            dims=["n"],
-            name="predicted_cloud_top_mean",
-            attrs={"units": "K", "long_name": "predicted mean cloud top temperature"},
-        )
-        error_cloud_top = (
-            predicted_cloud_top_quantile.sel(quantile=0.84, method="nearest")
-            - predicted_cloud_top_quantile.sel(quantile=0.16, method="nearest")
-        ).rename("error_cloud_top")
-        true_cloud_top = xr.DataArray(
-            y["y_true"].sel(output="CT_t").data.copy() * 1e2,
-            dims=["n"],
-            name="true_cloud_top",
-            attrs={"units": "K", "long_name": "true cloud top temperature"},
-        )
-
-        result = xr.merge(
-            [
-                predicted_iwp_mean,
-                predicted_iwp_quantile,
-                true_iwp,
-                error_iwp,
-                predicted_cloud_top_mean,
-                predicted_cloud_top_quantile,
-                true_cloud_top,
-                error_cloud_top,
-            ]
-        )
-
-        # %% analyze the relative error as a function of the predicted value
-        ref = result["predicted_iwp"].isel(quantile=5)
-        # ref = result['predicted_iwp_mean']
-        mask = ref > 4e-2
-        bin_relative_error_iwp = np.linspace(0, 20, 50)
-        error_relative_iwp = (
-            (result["error_iwp"] / ref)
-            .rename("relative_error_iwp")
-            .assign_attrs(units="1", long_name="relative error of IWP")
-        )
-        hist1d_iwp_error = histogram(
-            error_relative_iwp.where(mask),
-            bins=bin_relative_error_iwp,
-            dim=["n"],
-        )
-
-        hist2d_iwp_error = histogram(
-            error_relative_iwp,
-            ref,
-            bins=[bin_relative_error_iwp, np.logspace(-3, 1, 50)],
-            dim=["n"],
-        )
-
-        ref = result["predicted_cloud_top"].isel(quantile=5)
-        # ref = result['predicted_cloud_top_mean']
-        bin_relative_error_cloud_top = np.linspace(-0.1, 0.3, 50)
-        error_relative_cloud_top = (
-            (result["error_cloud_top"] / ref)
-            .rename("relative_error_cloud_top")
-            .assign_attrs(units="1", long_name="relative error of cloud top temperature")
-        )
-        hist1d_cloud_top_error = histogram(
-            error_relative_cloud_top,
-            bins=bin_relative_error_cloud_top,
-            dim=["n"],
-        )
-
-        hist2d_cloud_top_error = histogram(
-            error_relative_cloud_top,
-            ref,
-            bins=[bin_relative_error_cloud_top, np.linspace(200, 350, 50)],
-            dim=["n"],
-        )
-
-        fig, axes = plt.subplots(2, 2, figsize=(10, 8), constrained_layout=True)
-        hist1d_iwp_error.plot(ax=axes[0, 0], x="relative_error_iwp_bin", yscale="linear")
-        axes[0, 0].set_title("removed low IWP")
-        axes[0, 0].grid(True)
-        hist2d_iwp_error.plot(
-            ax=axes[1, 0],
-            x="relative_error_iwp_bin",
-            norm=LogNorm(vmin=1),
-            xscale="linear",
-            yscale="log",
-        )
-        axes[0, 1].text(
-            0.1,
-            0.9,
-            f"N_train = {len(x_training)}\nN_val = {len(x_val)}\nN_test = {len(x_test)}\nn_features = {training_data[0].shape[1]}",
-            ha="left",
-            va="top",
-            transform=axes[0, 1].transAxes,
-        )
-
-        axes[1, 0].axhline(
-            4e-2, color="black", linestyle="--", label="AWS claimed sensitivity"
-        )
-        axes[1, 0].axhline(1e-4, color="grey", linestyle="--", label="Randomise")
-        axes[1, 0].legend(loc="lower right")
-        axes[1, 0].set_ylim(1e-6, 1e2)
-
-        hist1d_cloud_top_error.plot(
-            ax=axes[0, 1], x="relative_error_cloud_top_bin", yscale="linear"
-        )
-        hist2d_cloud_top_error.plot(
-            ax=axes[1, 1],
-            x="relative_error_cloud_top_bin",
-            norm=LogNorm(vmin=1),
-            xscale="linear",
-            yscale="linear",
-        )
-        axes[0, 1].grid(True)
-        fig.savefig(
-            f"/home/anqil/combined_retrieval_qrnn/figs/error_analysis_{n_inputs}.png"
-        )
-        plt.close(fig)
-
-        # %%
-        # histogram of true vs predicted IWP and cloud top height
-        bins_iwp = np.logspace(-6, 1, 50)
-        bins_cloud_top = np.linspace(200, 300, 50)
-        hist_iwp_quantile = (
-            histogram(
-                true_iwp,
-                predicted_iwp_quantile,
-                bins=[bins_iwp, bins_iwp],
-                density=True,
-                dim=["n"],
-            )
-            / histogram(
-                true_iwp,
-                bins=[bins_iwp],
-                density=True,
-                dim=["n"],
-            )
-        ).assign_coords({"quantile": quantiles})
-
-        hist_cloud_top_quantile = (
-            histogram(
-                true_cloud_top,
-                predicted_cloud_top_quantile,
-                bins=[bins_cloud_top, bins_cloud_top],
-                density=True,
-                dim=["n"],
-            )
-            / histogram(
-                true_cloud_top,
-                bins=[bins_cloud_top],
-                density=True,
-                dim=["n"],
-            )
-        ).assign_coords({"quantile": quantiles})
-
-        hist_iwp_mean = histogram(
-            true_iwp,
-            predicted_iwp_mean,
-            bins=[bins_iwp, bins_iwp],
-            density=True,
-            dim=["n"],
-        ) / histogram(
-            true_iwp,
-            bins=[bins_iwp],
-            density=True,
-            dim=["n"],
-        )
-        hist_cloud_top_mean = histogram(
-            true_cloud_top,
-            predicted_cloud_top_mean,
-            bins=[bins_cloud_top, bins_cloud_top],
-            density=True,
-            dim=["n"],
-        ) / histogram(
-            true_cloud_top,
-            bins=[bins_cloud_top],
-            density=True,
-            dim=["n"],
-        )
-
-        # %%
-        cond_mean_iwp_quantile = (
-            (hist_iwp_quantile * hist_iwp_quantile["predicted_iwp_bin"])
-            .integrate(coord="predicted_iwp_bin")
-            .assign_attrs(
-                units="kg/m^2",
-                long_name="conditional mean of predicted IWP per true IWP bin",
-            )
-        )
-        cond_mean_iwp_mean = (
-            (hist_iwp_mean * hist_iwp_mean["predicted_iwp_mean_bin"])
-            .integrate(coord="predicted_iwp_mean_bin")
-            .assign_attrs(
-                units="kg/m^2",
-                long_name="conditional mean of predicted IWP mean per true IWP bin",
-            )
-        )
-
-        cond_mean_cloud_top_quantile = (
-            (hist_cloud_top_quantile * hist_cloud_top_quantile["predicted_cloud_top_bin"])
-            .integrate(coord="predicted_cloud_top_bin")
-            .assign_attrs(
-                units="K",
-                long_name="conditional mean of predicted cloud top temperature per true cloud top temperature bin",
-            )
-        )
-        cond_mean_cloud_top_mean = (
-            (hist_cloud_top_mean * hist_cloud_top_mean["predicted_cloud_top_mean_bin"])
-            .integrate(coord="predicted_cloud_top_mean_bin")
-            .assign_attrs(
-                units="K",
-                long_name="conditional mean of predicted cloud top temperature mean per true cloud top temperature bin",
-            )
-        )
-
-        quantiles_to_plot = [0.16, 0.5, 0.84]
-        colors = ["grey", "black", "grey"]
-        fig, ax = plt.subplots(1, 2, figsize=(12, 5))
-
-        for quantile, color in zip(quantiles_to_plot, colors):
-            cond_mean_iwp_quantile.interp(quantile=quantile).plot(
-                x="true_iwp_bin",
-                label=f"quantile={quantile:.2f}",
-                xscale="log",
-                yscale="log",
-                ax=ax[0],
-                color=color,
-            )
-        cond_mean_iwp_mean.plot(
-            x="true_iwp_bin",
-            label="mean",
-            xscale="log",
-            yscale="log",
-            ax=ax[0],
-            color="blue",
-        )
-        # helper lines
-        ax[0].plot(bins_iwp, bins_iwp, "r--", lw=2, label="1:1")
-        ax[0].axvline(x=1e-4, color="gray", ls="--", lw=1, label="randomise threshold")
-        ax[0].axvline(x=4e-2, color="k", ls="--", lw=1, label="AWS claimed sensitivity")
-        ax[0].legend(loc="upper left")
-        ax[0].set_title("IWP")
-        ax[0].text(
-            0.9,
-            0.1,
-            f"N_train = {len(x_training)}\nN_val = {len(x_val)}\nN_test = {len(x_test)}\nn_features = {training_data[0].shape[1]}",
-            ha="right",
-            va="bottom",
-            transform=ax[0].transAxes,
-        )
-
-        for quantile, color in zip(quantiles_to_plot, colors):
-            cond_mean_cloud_top_quantile.interp(quantile=quantile).plot(
-                x="true_cloud_top_bin",
-                label=f"quantile={quantile:.2f}",
-                xscale="linear",
-                yscale="linear",
-                ax=ax[1],
-                color=color,
-            )
-        cond_mean_cloud_top_mean.plot(
-            x="true_cloud_top_bin",
-            label="mean",
-            xscale="linear",
-            yscale="linear",
-            ax=ax[1],
-            color="blue",
-        )
-        # helper lines
-        ax[1].plot(bins_cloud_top, bins_cloud_top, "r--", lw=2, label="1:1")
-        ax[1].legend(loc="lower right")
-        ax[1].set_title("Cloud Top Temperature")
-        ax[1].set_ylim([150, 350])
-
-        fig.suptitle("Conditional mean of predicted vs true")
-        plt.tight_layout()
-        fig.savefig(
-            f"/home/anqil/combined_retrieval_qrnn/figs/conditional_mean_{n_inputs}.png"
-        )
-        plt.close(fig)
+        

@@ -5,7 +5,7 @@ import os
 import earthcarekit as eck
 
 # %%
-path = "/home/anqil/arts_ir_simulation/data/temp_files/202512/"
+path = "/home/anqil/arts_ir_simulation/data/temp_files/202604/"
 filelist = os.listdir(path)
 n = len(filelist)
 print(f"Number of files: {n}")
