@@ -5,10 +5,8 @@ import numpy as np
 import torch
 import quantnn as q
 from scipy.integrate import cumulative_trapezoid
-
-
-torch.set_num_threads(8)  # limit CPU usage
-
+torch.set_num_threads(32)  # limit CPU usage
+set = 2
 
 def initialise_model(
     n_inputs: int,
@@ -34,10 +32,7 @@ def initialise_model(
 
 
 
-def add_cloud_top_variables(ds_arts):
-    # define the cloud mask based on ice water content (IWC) threshold
-    # mask_cloud = ds_arts["ice_water_content"] > 1e-4
-
+def add_cloud_top_variables(ds_arts, water_content_var="ice_water_content", water_path_threshold=5e-3):
     def run_2d_cum_integral(dependent_arr, independent_arr):
         """
         Applies SciPy's cumulative integration along the LAST axis.
@@ -46,9 +41,9 @@ def add_cloud_top_variables(ds_arts):
         return cumulative_trapezoid(dependent_arr, x=independent_arr, axis=-1, initial=0)
 
     # define the cloud mask based on the integrated IWC (IWC integrated from the top of the atmosphere to each layer) threshold
-    ds_arts['ice_water_content_integrated'] = xr.apply_ufunc(
+    ds_arts[water_content_var+'_integrated'] = xr.apply_ufunc(
         run_2d_cum_integral,
-        ds_arts['ice_water_content'],                   
+        ds_arts[water_content_var],                   
         ds_arts['height'],                   
         input_core_dims=[["vertical"], ["vertical"]], # The dim you want to integrate along
         output_core_dims=[["vertical"]],             # Keeps the integrated dimension
@@ -57,7 +52,7 @@ def add_cloud_top_variables(ds_arts):
         output_dtypes=[float],
         dask_gufunc_kwargs=dict(allow_rechunk=True),
         ).pipe(lambda x: -x)
-    mask_cloud = ds_arts['ice_water_content_integrated'] > 1e-3
+    mask_cloud = ds_arts[water_content_var+'_integrated'] > water_path_threshold
     
     # define cloud top height as the height of the first layer where the cloud mask is True, and cloud top temperature as the temperature of that layer.
     idx = (
@@ -138,7 +133,7 @@ def compile_xy(ds_arts):
 
     others = (
         ds_arts[other_variables]
-        .where(xr.DataArray(mask_notland.compute(), dims="along_track"), drop=True)
+        .where(xr.DataArray(mask_notland, dims="along_track"), drop=True)
         .where(xr.DataArray(mask_notnull, dims="along_track"), drop=True)
     )
 
@@ -148,55 +143,56 @@ def compile_xy(ds_arts):
 #%%
 if __name__ == "__main__":
     # %% read the file lists from text files
-    with open('/home/anqil/combined_retrieval_qrnn/data/filelist_train.txt', 'r') as f:
-        filelist_train = f.read().splitlines()
-    with open('/home/anqil/combined_retrieval_qrnn/data/filelist_val.txt', 'r') as f:
-        filelist_val = f.read().splitlines()
-    # with open('/home/anqil/combined_retrieval_qrnn/data/filelist_test.txt', 'r') as f:
-    #     filelist_test = f.read().splitlines()
-
+    # with open('/home/anqil/combined_retrieval_qrnn/data/filelist_train.txt', 'r') as f:
+    #     filelist_train = f.read().splitlines()
+    # with open('/home/anqil/combined_retrieval_qrnn/data/filelist_val.txt', 'r') as f:
+    #     filelist_val = f.read().splitlines()
+    
     # %%
     # Load ARTS simulation data
-    def preprocess(ds):
-        ds["vertical"] = np.arange(ds.sizes["vertical"])
-        return ds.reindex(vertical=np.arange(242))
+    # def preprocess(ds):
+    #     ds["vertical"] = np.arange(ds.sizes["vertical"])
+    #     ds = ds.reindex(vertical=np.arange(242))
 
-    arts_sim_path = '/scratch/li/combined_retrieval_qrnn/arts_simulation/'
-    ds_list = []
-    for filelist in [filelist_train, filelist_val]:
-        print(f"Number of files: {len(filelist)}")
-        ds_list.append(
-            xr.open_mfdataset(
-                [arts_sim_path + f for f in filelist],
-                combine="nested",
-                concat_dim="along_track",
-                preprocess=preprocess,
-                join='outer',
-            ).sortby("time")
-        )
-    ds_arts_train, ds_arts_val = ds_list
+    #     # add cloud top height and cloud top temperature variables to the datasets
+    #     ds = add_cloud_top_variables(ds, water_content_var='ice_water_content', water_path_threshold=10e-3)
+        
+    #     # scale ice_water_path
+    #     ds['ice_water_path_transformed'] = xr.DataArray(
+    #         ds['ice_water_path'].pipe(log_linear_transformation), 
+    #         dims=ds['ice_water_path'].dims, 
+    #         coords=ds['ice_water_path'].coords,
+    #     )
+    #     return ds
+    
+    # arts_sim_path = '/scratch/li/combined_retrieval_qrnn/arts_simulation/'
+    # ds_list = []
+    # for filelist in [filelist_train, filelist_val]:
+    #     print(f"Number of files: {len(filelist)}")
+    #     ds_list.append(
+    #         xr.open_mfdataset(
+    #             [arts_sim_path + f for f in filelist],
+    #             combine="nested",
+    #             concat_dim="along_track",
+    #             preprocess=preprocess,
+    #             join='outer',
+    #         ).sortby("time")
+    #     )
+    # ds_arts_train, ds_arts_val = ds_list
 
-    # %% add cloud top height and temperature variables to each dataset
-    for ds_arts in ds_list:
-        ds_arts = add_cloud_top_variables(ds_arts)
-
-    # %% scale ice_water_path
-    for ds_arts in ds_list:
-        ds_arts["ice_water_path_transformed"] = xr.DataArray(
-            ds_arts["ice_water_path"].pipe(log_linear_transformation),
-            dims=ds_arts["ice_water_path"].dims,
-            coords=ds_arts["ice_water_path"].coords,
-        )
-
+    #%% load the preprocessed datasets with cloud top variables and transformed IWP
+    ds_arts_train = xr.open_dataset('/home/anqil/combined_retrieval_qrnn/data/qrnn_data/qrnn_train.nc')
+    ds_arts_val = xr.open_dataset('/home/anqil/combined_retrieval_qrnn/data/qrnn_data/qrnn_val.nc')
+    print(f"Training set size: {len(ds_arts_train.along_track)}")
+    print(f"Validation set size: {len(ds_arts_val.along_track)}")
 
     # %% compile training set
     x_training, y_training, _ = compile_xy(ds_arts_train)
     x_val, y_val, _ = compile_xy(ds_arts_val)
 
     # %% train QRNN models with different input variable combinations
-    for n_inputs in [8, 9]:
+    for n_inputs in [1, 8, 9]:
         # %%
-        # n_inputs = 9 # number of input variables (8 AWS channels + 1 cloud top temperature)
         quantiles = np.linspace(0.05, 0.95, 10)
 
         if n_inputs == 9:
@@ -217,7 +213,7 @@ if __name__ == "__main__":
         validation_data = (x_val[:, feature_idx].reshape(-1, n_inputs), y_val)
 
         # train nn
-        n_epochs = 500
+        n_epochs = 1000
         optimizer = torch.optim.SGD(qrnn.model.parameters(), lr=0.01, momentum=0.9)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, n_epochs)
         results = qrnn.train(
@@ -230,7 +226,7 @@ if __name__ == "__main__":
         )
 
         # %% save the trained model
-        set = 1
+        
         torch.save(model.state_dict(), f"/home/anqil/combined_retrieval_qrnn/models/set_{set}/qrnn_{n_inputs}_inputs.pkl")
 
         # %% plot the training history
