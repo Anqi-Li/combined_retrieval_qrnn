@@ -5,10 +5,11 @@ import numpy as np
 import sys
 sys.path.append("../script")
 from qrnn_ec_arts import log_linear_transformation,add_cloud_top_variables
-save = False
+save = True
 
 #%% read the file lists from text files
 for x in ['train', 'val', 'test']:
+    print(f"Processing {x} dataset...")
     #%%
     with open(f'/home/anqil/combined_retrieval_qrnn/data/qrnn_data/with_liquid/filelist_{x}.txt', 'r') as f:
         filelist = f.read().splitlines()
@@ -38,8 +39,10 @@ for x in ['train', 'val', 'test']:
         combine='nested', 
         concat_dim='along_track', 
         preprocess=preprocess,
+        join='outer',
     ).sortby('time')
 
 #%%
     if save:
-        ds_arts.to_netcdf(f'/scratch/li/combined_retrieval_qrnn/data/qrnn_data/with_liquid/qrnn_w_liquid_{x}.nc')
+        ds_arts.to_netcdf(f'/home/anqil/combined_retrieval_qrnn/data/qrnn_data/with_liquid/qrnn_w_liquid_{x}.nc')
+        print(f"Saved {x} dataset to netCDF file.")
