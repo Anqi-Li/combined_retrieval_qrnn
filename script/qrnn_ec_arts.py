@@ -1,4 +1,11 @@
 # %%
+import os
+os.environ["OMP_NUM_THREADS"] = "32"        # OpenMP threads (numpy, scipy)
+os.environ["MKL_NUM_THREADS"] = "32"        # Intel MKL threads
+os.environ["OPENBLAS_NUM_THREADS"] = "32"   # OpenBLAS threads
+os.environ["NUMEXPR_NUM_THREADS"] = "32"
+os.environ["VECLIB_MAXIMUM_THREADS"] = "32"
+
 import xarray as xr
 import matplotlib.pyplot as plt
 import numpy as np
@@ -6,7 +13,7 @@ import torch
 import quantnn as q
 from scipy.integrate import cumulative_trapezoid
 torch.set_num_threads(32)  # limit CPU usage
-set = 2
+set = 6
 
 def initialise_model(
     n_inputs: int,
@@ -142,44 +149,7 @@ def compile_xy(ds_arts):
 
 #%%
 if __name__ == "__main__":
-    # %% read the file lists from text files
-    # with open('/home/anqil/combined_retrieval_qrnn/data/filelist_train.txt', 'r') as f:
-    #     filelist_train = f.read().splitlines()
-    # with open('/home/anqil/combined_retrieval_qrnn/data/filelist_val.txt', 'r') as f:
-    #     filelist_val = f.read().splitlines()
     
-    # %%
-    # Load ARTS simulation data
-    # def preprocess(ds):
-    #     ds["vertical"] = np.arange(ds.sizes["vertical"])
-    #     ds = ds.reindex(vertical=np.arange(242))
-
-    #     # add cloud top height and cloud top temperature variables to the datasets
-    #     ds = add_cloud_top_variables(ds, water_content_var='ice_water_content', water_path_threshold=10e-3)
-        
-    #     # scale ice_water_path
-    #     ds['ice_water_path_transformed'] = xr.DataArray(
-    #         ds['ice_water_path'].pipe(log_linear_transformation), 
-    #         dims=ds['ice_water_path'].dims, 
-    #         coords=ds['ice_water_path'].coords,
-    #     )
-    #     return ds
-    
-    # arts_sim_path = '/scratch/li/combined_retrieval_qrnn/arts_simulation/'
-    # ds_list = []
-    # for filelist in [filelist_train, filelist_val]:
-    #     print(f"Number of files: {len(filelist)}")
-    #     ds_list.append(
-    #         xr.open_mfdataset(
-    #             [arts_sim_path + f for f in filelist],
-    #             combine="nested",
-    #             concat_dim="along_track",
-    #             preprocess=preprocess,
-    #             join='outer',
-    #         ).sortby("time")
-    #     )
-    # ds_arts_train, ds_arts_val = ds_list
-
     #%% load the preprocessed datasets with cloud top variables and transformed IWP
     ds_arts_train = xr.open_dataset('/home/anqil/combined_retrieval_qrnn/data/qrnn_data/qrnn_train.nc')
     ds_arts_val = xr.open_dataset('/home/anqil/combined_retrieval_qrnn/data/qrnn_data/qrnn_val.nc')
@@ -191,7 +161,7 @@ if __name__ == "__main__":
     x_val, y_val, _ = compile_xy(ds_arts_val)
 
     # %% train QRNN models with different input variable combinations
-    for n_inputs in [1, 8, 9]:
+    for n_inputs in [8]:
         # %%
         quantiles = np.linspace(0.05, 0.95, 10)
 
@@ -206,6 +176,11 @@ if __name__ == "__main__":
             feature_idx = [-1]
 
         model = initialise_model(n_inputs=n_inputs, n_outputs=2, n_quantiles=len(quantiles))
+        
+        # if True: # continue from the last trained model
+        #     model.load_state_dict(torch.load(f"/home/anqil/combined_retrieval_qrnn/models/set_{set-1}/qrnn_{n_inputs}_inputs.pkl"))
+            # model.eval()
+        
         qrnn = q.QRNN(quantiles=quantiles, model=model)
 
         # make training and validation data
@@ -222,11 +197,10 @@ if __name__ == "__main__":
             n_epochs=n_epochs,
             scheduler=scheduler,
             optimizer=optimizer,
-            # batch_size=1000,
+            batch_size=1000,
         )
 
         # %% save the trained model
-        
         torch.save(model.state_dict(), f"/home/anqil/combined_retrieval_qrnn/models/set_{set}/qrnn_{n_inputs}_inputs.pkl")
 
         # %% plot the training history

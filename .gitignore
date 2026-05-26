@@ -224,3 +224,11 @@ figs/*
 # Model directory (keep the directory but ignore its contents)
 models/*
 !models/.gitkeep
+
+# Singularity files
+*.sif
+*.def
+
+# Jupyter Notebook checkpoints and outputs
+notebook/*
+*.ipynb

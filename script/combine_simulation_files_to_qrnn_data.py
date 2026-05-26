@@ -10,7 +10,7 @@ save = False
 #%% read the file lists from text files
 for x in ['train', 'val', 'test']:
     #%%
-    with open(f'/home/anqil/combined_retrieval_qrnn/data/filelist_{x}.txt', 'r') as f:
+    with open(f'/home/anqil/combined_retrieval_qrnn/data/qrnn_data/with_liquid/filelist_{x}.txt', 'r') as f:
         filelist = f.read().splitlines()
 
     # Load ARTS simulation data
@@ -31,7 +31,7 @@ for x in ['train', 'val', 'test']:
             )
         return ds
 
-    arts_sim_path = '/scratch/li/combined_retrieval_qrnn/arts_simulation/'
+    arts_sim_path = '/scratch/li/combined_retrieval_qrnn/arts_simulation_w_liquid/'
     print(f"Number of files: {len(filelist)}")
     ds_arts = xr.open_mfdataset(
         [arts_sim_path + f for f in filelist], 
@@ -42,4 +42,4 @@ for x in ['train', 'val', 'test']:
 
 #%%
     if save:
-        ds_arts.to_netcdf(f'/scratch/li/combined_retrieval_qrnn/qrnn_data/qrnn_{x}.nc')
+        ds_arts.to_netcdf(f'/scratch/li/combined_retrieval_qrnn/data/qrnn_data/with_liquid/qrnn_w_liquid_{x}.nc')
