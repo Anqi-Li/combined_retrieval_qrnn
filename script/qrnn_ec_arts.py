@@ -1,19 +1,11 @@
 # %%
 import os
-os.environ["OMP_NUM_THREADS"] = "32"        # OpenMP threads (numpy, scipy)
-os.environ["MKL_NUM_THREADS"] = "32"        # Intel MKL threads
-os.environ["OPENBLAS_NUM_THREADS"] = "32"   # OpenBLAS threads
-os.environ["NUMEXPR_NUM_THREADS"] = "32"
-os.environ["VECLIB_MAXIMUM_THREADS"] = "32"
-
 import xarray as xr
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import quantnn as q
 from scipy.integrate import cumulative_trapezoid
-torch.set_num_threads(32)  # limit CPU usage
-set = 6
 
 def initialise_model(
     n_inputs: int,
@@ -149,10 +141,18 @@ def compile_xy(ds_arts):
 
 #%%
 if __name__ == "__main__":
-    
+
+    repo_dir = '/cephyr/users/anqil/Vera/combined_retrieval_qrnn'
+    # investigate the largest set number in the models directory 
+    # and set the new set number to be one larger than that
+    model_dir = f"{repo_dir}/models"
+    existing_sets = [int(d.split("_")[1]) for d in os.listdir(model_dir) if d.startswith("set_")]
+    set = max(existing_sets) + 1 if existing_sets else 0
+    print(f"Training set number: {set}")
+
     #%% load the preprocessed datasets with cloud top variables and transformed IWP
-    ds_arts_train = xr.open_dataset('/home/anqil/combined_retrieval_qrnn/data/qrnn_data/qrnn_train.nc')
-    ds_arts_val = xr.open_dataset('/home/anqil/combined_retrieval_qrnn/data/qrnn_data/qrnn_val.nc')
+    ds_arts_train = xr.open_dataset(f"{repo_dir}/data/qrnn_train.nc")
+    ds_arts_val = xr.open_dataset(f"{repo_dir}/data/qrnn_val.nc")
     print(f"Training set size: {len(ds_arts_train.along_track)}")
     print(f"Validation set size: {len(ds_arts_val.along_track)}")
 
@@ -161,7 +161,7 @@ if __name__ == "__main__":
     x_val, y_val, _ = compile_xy(ds_arts_val)
 
     # %% train QRNN models with different input variable combinations
-    for n_inputs in [8]:
+    for n_inputs in [1, 8, 9]:
         # %%
         quantiles = np.linspace(0.05, 0.95, 10)
 
@@ -179,17 +179,22 @@ if __name__ == "__main__":
         
         # if True: # continue from the last trained model
         #     model.load_state_dict(torch.load(f"/home/anqil/combined_retrieval_qrnn/models/set_{set-1}/qrnn_{n_inputs}_inputs.pkl"))
-            # model.eval()
         
         qrnn = q.QRNN(quantiles=quantiles, model=model)
 
-        # make training and validation data
-        training_data = (x_training[:, feature_idx].reshape(-1, n_inputs), y_training)
-        validation_data = (x_val[:, feature_idx].reshape(-1, n_inputs), y_val)
+        # make training and validation data and move to GPU
+        training_data = (
+            torch.tensor(x_training[:, feature_idx].reshape(-1, n_inputs), dtype=torch.float32).cuda(),
+            torch.tensor(y_training, dtype=torch.float32).cuda()
+        )
+        validation_data = (
+            torch.tensor(x_val[:, feature_idx].reshape(-1, n_inputs), dtype=torch.float32).cuda(),
+            torch.tensor(y_val, dtype=torch.float32).cuda()
+        )
 
         # train nn
         n_epochs = 1000
-        optimizer = torch.optim.SGD(qrnn.model.parameters(), lr=0.01, momentum=0.9)
+        optimizer = torch.optim.SGD(qrnn.model.parameters(), lr=0.001, momentum=0.9)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, n_epochs)
         results = qrnn.train(
             training_data=training_data,
@@ -198,10 +203,22 @@ if __name__ == "__main__":
             scheduler=scheduler,
             optimizer=optimizer,
             batch_size=1000,
+            device='cuda',
         )
 
         # %% save the trained model
-        torch.save(model.state_dict(), f"/home/anqil/combined_retrieval_qrnn/models/set_{set}/qrnn_{n_inputs}_inputs.pkl")
+        # make the directory if it doesn't exist
+        save_dir = f"{model_dir}/set_{set}"
+        os.makedirs(save_dir, exist_ok=True)
+        
+        # if the model is on GPU, move it to CPU before saving
+        # if next(qrnn.model.parameters()).is_cuda:
+        #     model_cpu = qrnn.model.to("cpu")
+
+        # if file already exists, overwrite it
+        if os.path.exists(f"{save_dir}/qrnn_{n_inputs}_inputs.pkl"):
+            os.remove(f"{save_dir}/qrnn_{n_inputs}_inputs.pkl")
+        torch.save(model.state_dict(), f"{save_dir}/qrnn_{n_inputs}_inputs.pkl")
 
         # %% plot the training history
         fig, ax = plt.subplots()
@@ -218,8 +235,14 @@ if __name__ == "__main__":
             va="top",
             transform=ax.transAxes,
         )
+
+        save_dir = f"{repo_dir}/figs/set_{set}"
+        os.makedirs(save_dir, exist_ok=True)
+        # if file already exists, overwrite it
+        if os.path.exists(f"{save_dir}/training_history_{n_inputs}.png"):
+            os.remove(f"{save_dir}/training_history_{n_inputs}.png")
         fig.savefig(
-            f"/home/anqil/combined_retrieval_qrnn/figs/set_{set}/training_history_{n_inputs}.png"
+            f"{save_dir}/training_history_{n_inputs}.png"
         )
         plt.close(fig)
 

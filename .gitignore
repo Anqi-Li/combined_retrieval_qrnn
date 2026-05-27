@@ -232,3 +232,7 @@ models/*
 # Jupyter Notebook checkpoints and outputs
 notebook/*
 *.ipynb
+
+# jobscript files
+*.sh
+*.out
