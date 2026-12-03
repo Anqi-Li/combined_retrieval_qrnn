@@ -6,6 +6,7 @@ import numpy as np
 import torch
 import quantnn as q
 from scipy.integrate import cumulative_trapezoid
+import argparse
 
 def initialise_model(
     n_inputs: int,
@@ -143,18 +144,33 @@ def compile_xy(ds_arts):
 if __name__ == "__main__":
 
     repo_dir = '/cephyr/users/anqil/Vera/combined_retrieval_qrnn'
-    # investigate the largest set number in the models directory 
-    # and set the new set number to be one larger than that
+    # add input argument for repo_dir to make it more flexible
+    parser = argparse.ArgumentParser(description='Evaluate QRNN model on test set')
+    parser.add_argument('--repo_dir', type=str, default=repo_dir, help='Directory containing the repository files')
+    
+    # make command line argument to specify which set to evaluate (default is one larger than the largest existing set number)
     model_dir = f"{repo_dir}/models"
     existing_sets = [int(d.split("_")[1]) for d in os.listdir(model_dir) if d.startswith("set_")]
-    set = max(existing_sets) + 1 if existing_sets else 0
+    set_default = max(existing_sets) + 1 if existing_sets else 0
+    
+    parser.add_argument('--set', type=int, default=set_default, help='Which set to evaluate (1, 2, or 3 ...)')
+    args = parser.parse_args()
+    repo_dir = args.repo_dir
+    set = args.set
+
     print(f"Training set number: {set}")
 
     #%% load the preprocessed datasets with cloud top variables and transformed IWP
-    ds_arts_train = xr.open_dataset(f"{repo_dir}/data/qrnn_train.nc")
-    ds_arts_val = xr.open_dataset(f"{repo_dir}/data/qrnn_val.nc")
+    ds_arts_train = xr.open_dataset(f"{repo_dir}/data/qrnn_w_liquid_train.nc")
+    ds_arts_val = xr.open_dataset(f"{repo_dir}/data/qrnn_w_liquid_val.nc")
     print(f"Training set size: {len(ds_arts_train.along_track)}")
     print(f"Validation set size: {len(ds_arts_val.along_track)}")
+
+    # add cloud top variables to the datasets
+    threshold = 100e-3
+    ds_arts_train = add_cloud_top_variables(ds_arts_train, water_content_var='liquid_and_ice_water_content', water_path_threshold=threshold)
+    ds_arts_val = add_cloud_top_variables(ds_arts_val, water_content_var='liquid_and_ice_water_content', water_path_threshold=threshold)
+    print(f"Cloud top variables added to training and validation sets with threshold {threshold}")
 
     # %% compile training set
     x_training, y_training, _ = compile_xy(ds_arts_train)
@@ -166,32 +182,29 @@ if __name__ == "__main__":
         quantiles = np.linspace(0.05, 0.95, 10)
 
         if n_inputs == 9:
-            print("Using all 9 input variables")
+            print_str = "Inputs: AWS + IR"
+            print(print_str)
             feature_idx = list(range(9))
         elif n_inputs == 8:
-            print("Using 8 AWS channels (excluding the last one IR)")
+            print_str = "Inputs: AWS only"
+            print(print_str)
             feature_idx = list(range(8))
         elif n_inputs == 1:
-            print("Using only IR channel (last one)")
+            print_str = "Inputs: IR only"
+            print(print_str)
             feature_idx = [-1]
 
         model = initialise_model(n_inputs=n_inputs, n_outputs=2, n_quantiles=len(quantiles))
         
-        # if True: # continue from the last trained model
-        #     model.load_state_dict(torch.load(f"/home/anqil/combined_retrieval_qrnn/models/set_{set-1}/qrnn_{n_inputs}_inputs.pkl"))
+        if False: # continue from the last trained model
+            model.load_state_dict(torch.load(f"{model_dir}/set_{set-1}/qrnn_{n_inputs}_inputs.pkl"))
         
         qrnn = q.QRNN(quantiles=quantiles, model=model)
 
-        # make training and validation data and move to GPU
-        training_data = (
-            torch.tensor(x_training[:, feature_idx].reshape(-1, n_inputs), dtype=torch.float32).cuda(),
-            torch.tensor(y_training, dtype=torch.float32).cuda()
-        )
-        validation_data = (
-            torch.tensor(x_val[:, feature_idx].reshape(-1, n_inputs), dtype=torch.float32).cuda(),
-            torch.tensor(y_val, dtype=torch.float32).cuda()
-        )
-
+        # numpy arrays 
+        training_data = (x_training[:, feature_idx].reshape(-1, n_inputs), y_training)
+        validation_data = (x_val[:, feature_idx].reshape(-1, n_inputs), y_val)
+        
         # train nn
         n_epochs = 1000
         optimizer = torch.optim.SGD(qrnn.model.parameters(), lr=0.001, momentum=0.9)
@@ -230,7 +243,7 @@ if __name__ == "__main__":
         ax.text(
             0.1,
             0.9,
-            f"N_train = {len(x_training)}\nN_val = {len(x_val)}\nn_features = {training_data[0].shape[1]}",
+            f"N_train = {len(x_training)}\nN_val = {len(x_val)}\n{print_str}",
             ha="left",
             va="top",
             transform=ax.transAxes,
