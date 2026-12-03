@@ -4,14 +4,14 @@ import os
 import numpy as np
 import sys
 sys.path.append("../script")
-from qrnn_ec_arts import log_linear_transformation,add_cloud_top_variables
+from qrnn_ec_arts import log_linear_transformation, add_cloud_top_variables
 save = True
-
 #%% read the file lists from text files
-for x in ['train', 'val', 'test']:
+for x in ['train','val', 'test']:
     print(f"Processing {x} dataset...")
     #%%
-    with open(f'/home/anqil/combined_retrieval_qrnn/data/qrnn_data/with_liquid/filelist_{x}.txt', 'r') as f:
+    data_dir = '/home/anqil/combined_retrieval_qrnn/data/qrnn_data'
+    with open(f'{data_dir}/without_liquid/filelist_{x}.txt', 'r') as f:
         filelist = f.read().splitlines()
 
     # Load ARTS simulation data
@@ -41,8 +41,10 @@ for x in ['train', 'val', 'test']:
         preprocess=preprocess,
         join='outer',
     ).sortby('time')
+    
+    print("files combined and loaded")
 
 #%%
     if save:
-        ds_arts.to_netcdf(f'/home/anqil/combined_retrieval_qrnn/data/qrnn_data/with_liquid/qrnn_w_liquid_{x}.nc')
+        ds_arts.to_netcdf(f'{data_dir}/qrnn_w_liquid_{x}.nc')
         print(f"Saved {x} dataset to netCDF file.")
